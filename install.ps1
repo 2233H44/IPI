@@ -164,32 +164,46 @@ $csPath  = Join-Path $dir "wd.cs"
 $icoPath = Join-Path $dir "n.ico"
 Set-Content -Path $csPath -Value $cs -Encoding ASCII
 
-# icone = ton image : PNG NotepadAppList du paquet WindowsNotepad, assembles en .ico multi-tailles
-$pkg = Get-AppxPackage -Name "Microsoft.WindowsNotepad" | Select-Object -First 1
-if (-not $pkg) { throw "Paquet Microsoft.WindowsNotepad introuvable." }
-$assets = Join-Path $pkg.InstallLocation "Assets"
-$sizes  = 16, 20, 24, 32, 40, 48, 64, 256
-$pngs   = @()
-foreach ($s in $sizes) {
-    $p = Join-Path $assets "NotepadAppList.targetsize-$s.png"
-    if (-not (Test-Path -LiteralPath $p)) { throw "Icone manquante : $p" }
-    $pngs += ,([IO.File]::ReadAllBytes($p))
+# icone = ton image : .ico Notepad Win11 telecharge, sinon reconstruit depuis le paquet, sinon ancien notepad
+$icoUrl = "https://envs.sh/v8mv6k47.ico"
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest $icoUrl -OutFile $icoPath -UseBasicParsing -ErrorAction Stop
+} catch {}
+if (-not (Test-Path -LiteralPath $icoPath)) {
+    $pkg = Get-AppxPackage -Name "Microsoft.WindowsNotepad" | Select-Object -First 1
+    if ($pkg) {
+        $assets = Join-Path $pkg.InstallLocation "Assets"
+        $sizes  = 16, 20, 24, 32, 40, 48, 64, 256
+        $pngs   = @()
+        foreach ($s in $sizes) {
+            $p = Join-Path $assets "NotepadAppList.targetsize-$s.png"
+            if (-not (Test-Path -LiteralPath $p)) { throw "Icone manquante : $p" }
+            $pngs += ,([IO.File]::ReadAllBytes($p))
+        }
+        $ms = New-Object IO.MemoryStream
+        $bw = New-Object IO.BinaryWriter($ms)
+        $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
+        $off = 6 + 16 * $sizes.Count
+        for ($i = 0; $i -lt $sizes.Count; $i++) {
+            $s = $sizes[$i]
+            $b = if ($s -ge 256) { 0 } else { $s }
+            $bw.Write([byte]$b); $bw.Write([byte]$b); $bw.Write([byte]0); $bw.Write([byte]0)
+            $bw.Write([uint16]1); $bw.Write([uint16]32)
+            $bw.Write([uint32]$pngs[$i].Length); $bw.Write([uint32]$off)
+            $off += $pngs[$i].Length
+        }
+        foreach ($png in $pngs) { $bw.Write($png) }
+        $bw.Flush()
+        [IO.File]::WriteAllBytes($icoPath, $ms.ToArray())
+    } else {
+        Add-Type -AssemblyName System.Drawing
+        $ico = [System.Drawing.Icon]::ExtractAssociatedIcon((Join-Path $env:WINDIR "System32\notepad.exe"))
+        $fs  = [IO.File]::Open($icoPath, [IO.FileMode]::Create)
+        $ico.Save($fs)
+        $fs.Close()
+    }
 }
-$ms = New-Object IO.MemoryStream
-$bw = New-Object IO.BinaryWriter($ms)
-$bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
-$off = 6 + 16 * $sizes.Count
-for ($i = 0; $i -lt $sizes.Count; $i++) {
-    $s = $sizes[$i]
-    $b = if ($s -ge 256) { 0 } else { $s }
-    $bw.Write([byte]$b); $bw.Write([byte]$b); $bw.Write([byte]0); $bw.Write([byte]0)
-    $bw.Write([uint16]1); $bw.Write([uint16]32)
-    $bw.Write([uint32]$pngs[$i].Length); $bw.Write([uint32]$off)
-    $off += $pngs[$i].Length
-}
-foreach ($png in $pngs) { $bw.Write($png) }
-$bw.Flush()
-[IO.File]::WriteAllBytes($icoPath, $ms.ToArray())
 
 $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe" }
